@@ -368,6 +368,49 @@ def get_user_restaurant_id(
     raise HTTPException(status_code=500, detail="Type de données restaurant inattendu")
 
 
+def is_manager_or_admin(db: Session, user: User) -> bool:
+    """
+    Vérifie si l'utilisateur est MANAGER_CASHIER, ADMIN, SUPERADMIN
+    ou propriétaire d'un restaurant.
+    """
+    from app.models.associations import UserRole
+    from app.models.role import Role
+    from app.models.restaurant import Restaurant
+    from app.models.restaurant_user import RestaurantUser
+    from app.enums import UserRestaurantStatus
+    from sqlalchemy import func
+
+    allowed_roles = ["MANAGER_CASHIER", "ADMIN", "SUPERADMIN"]
+
+    # 1. Vérification via les rôles chargés
+    if any(role.name and role.name.upper() in allowed_roles for role in user.roles):
+        return True
+
+    # 2. Fallback : propriétaire d'un restaurant (ADMIN par défaut)
+    is_owner = db.query(Restaurant).filter(Restaurant.ownerId == user.id).first() is not None
+    if is_owner:
+        return True
+
+    # 3. Fallback : vérification directe via UserRole en base
+    has_user_role = db.query(Role).join(UserRole).filter(
+        UserRole.userId == user.id,
+        func.upper(Role.name).in_(allowed_roles)
+    ).first() is not None
+    if has_user_role:
+        return True
+
+    # 4. Fallback : vérification via RestaurantUser actif
+    has_restaurant_role = db.query(Role).join(
+        RestaurantUser, RestaurantUser.roleId == Role.id
+    ).filter(
+        RestaurantUser.userId == user.id,
+        RestaurantUser.status == UserRestaurantStatus.ACTIVE,
+        func.upper(Role.name).in_(allowed_roles)
+    ).first() is not None
+
+    return has_restaurant_role
+
+
 #Autorise uniquement les utilisateurs ayant le rôle MANAGER_CASHIER ou ADMIN dans leur restaurant 
 def require_manager_or_admin(
     current_user: User = Depends(get_current_user),
@@ -375,32 +418,9 @@ def require_manager_or_admin(
 ) -> User:
     """
     Autorise uniquement les utilisateurs ayant le rôle
-    MANAGER_CASHIER ou ADMIN dans leur restaurant.
+    MANAGER_CASHIER, ADMIN, SUPERADMIN ou étant propriétaire du restaurant.
     """
-
-    allowed_roles = ["MANAGER_CASHIER", "ADMIN"]
-
-    # Vérification via les rôles chargés
-    has_allowed_role = any(
-        role.name and role.name.upper() in allowed_roles
-        for role in current_user.roles
-    )
-
-    if has_allowed_role:
-        return current_user
-
-    # Vérification directe en base au cas où les rôles
-    # ne seraient pas correctement chargés
-    from app.models.associations import UserRole
-    from app.models.role import Role
-    from sqlalchemy import func
-
-    has_allowed_role = db.query(Role).join(UserRole).filter(
-        UserRole.userId == current_user.id,
-        func.upper(Role.name).in_(allowed_roles)
-    ).first() is not None
-
-    if not has_allowed_role:
+    if not is_manager_or_admin(db, current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accès refusé : rôle MANAGER_CASHIER ou ADMIN requis"

@@ -529,6 +529,7 @@ def test_endpoint_get_commande_by_id_as_manager(client):
 
 def test_endpoint_get_commande_by_id_as_waiter(client):
     db_mock = MagicMock()
+    db_mock.query.side_effect = lambda model: MockQuery([])
     waiter_role = Role(name="WAITER")
     current_user = User(id=uuid4(), name="Waiter", email="waiter@test.com", roles=[waiter_role])
     commande_id = uuid4()
@@ -565,6 +566,7 @@ def test_endpoint_get_commande_by_id_as_waiter(client):
 
 def test_endpoint_get_commande_not_found(client):
     db_mock = MagicMock()
+    db_mock.query.side_effect = lambda model: MockQuery([])
     current_user = User(id=uuid4(), name="User", email="user@test.com", roles=[])
     commande_id = uuid4()
     restaurant_id = uuid4()
@@ -659,3 +661,147 @@ def test_endpoint_delete_commande(client):
 
         assert response.status_code == 200
         assert response.json()["message"] == "Commande supprimée"
+
+
+def test_owner_without_explicit_role_can_list_commandes(client):
+    """Verify that a restaurant owner (without UserRole ADMIN) can list all restaurant commandes."""
+    from app.models.restaurant import Restaurant
+
+    db_mock = MagicMock()
+    restaurant_id = uuid4()
+    owner_user = User(id=uuid4(), name="Owner", email="owner@test.com", roles=[])
+    owned_restaurant = Restaurant(id=restaurant_id, ownerId=owner_user.id)
+
+    def query_side_effect(model):
+        if model == Restaurant:
+            return MockQuery([owned_restaurant])
+        return MockQuery([])
+
+    db_mock.query.side_effect = query_side_effect
+
+    commande = Commande(
+        id=uuid4(),
+        restaurantId=restaurant_id,
+        numeroCommande="CMD-OWN12345",
+        userId=uuid4(),
+        total=4500.0,
+        statut=CommandeStatut.PENDING,
+        createdAt=datetime.now(),
+        updatedAt=datetime.now(),
+        user=owner_user,
+        articles=[]
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_mock
+    app.dependency_overrides[get_current_user] = lambda: owner_user
+    app.dependency_overrides[get_user_restaurant_id] = lambda: restaurant_id
+
+    with patch("app.services.commande_service.get_commandes") as mock_get_cmds:
+        mock_get_cmds.return_value = [commande]
+
+        response = client.get("/commandes/")
+        app.dependency_overrides.clear()
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["numeroCommande"] == "CMD-OWN12345"
+
+
+def test_admin_role_can_list_commandes_without_dependency_override(client):
+    """Verify that a user with Role(name='ADMIN') passes require_manager_or_admin on GET /commandes/."""
+    db_mock = MagicMock()
+    db_mock.query.side_effect = lambda model: MockQuery([])
+    restaurant_id = uuid4()
+    admin_role = Role(name="ADMIN")
+    admin_user = User(id=uuid4(), name="Admin", email="admin@test.com", roles=[admin_role])
+
+    commande = Commande(
+        id=uuid4(),
+        restaurantId=restaurant_id,
+        numeroCommande="CMD-ADM99999",
+        userId=uuid4(),
+        total=2000.0,
+        statut=CommandeStatut.PENDING,
+        createdAt=datetime.now(),
+        updatedAt=datetime.now(),
+        user=admin_user,
+        articles=[]
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_mock
+    app.dependency_overrides[get_current_user] = lambda: admin_user
+    app.dependency_overrides[get_user_restaurant_id] = lambda: restaurant_id
+
+    with patch("app.services.commande_service.get_commandes") as mock_get_cmds:
+        mock_get_cmds.return_value = [commande]
+
+        response = client.get("/commandes/")
+        app.dependency_overrides.clear()
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert len(data) == 1
+        assert data[0]["numeroCommande"] == "CMD-ADM99999"
+
+
+def test_waiter_cannot_list_all_commandes(client):
+    """Verify that a WAITER (non-owner) receives 403 Forbidden on GET /commandes/."""
+    db_mock = MagicMock()
+    db_mock.query.side_effect = lambda model: MockQuery([])
+    restaurant_id = uuid4()
+    waiter_role = Role(name="WAITER")
+    waiter_user = User(id=uuid4(), name="Waiter", email="waiter@test.com", roles=[waiter_role])
+
+    app.dependency_overrides[get_session] = lambda: db_mock
+    app.dependency_overrides[get_current_user] = lambda: waiter_user
+    app.dependency_overrides[get_user_restaurant_id] = lambda: restaurant_id
+
+    response = client.get("/commandes/")
+    app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+
+
+def test_owner_without_explicit_role_can_get_commande_by_id(client):
+    """Verify that a restaurant owner can read any commande detail by ID."""
+    from app.models.restaurant import Restaurant
+
+    db_mock = MagicMock()
+    restaurant_id = uuid4()
+    commande_id = uuid4()
+    owner_user = User(id=uuid4(), name="Owner", email="owner@test.com", roles=[])
+    owned_restaurant = Restaurant(id=restaurant_id, ownerId=owner_user.id)
+
+    def query_side_effect(model):
+        if model == Restaurant:
+            return MockQuery([owned_restaurant])
+        return MockQuery([])
+
+    db_mock.query.side_effect = query_side_effect
+
+    commande = Commande(
+        id=commande_id,
+        restaurantId=restaurant_id,
+        numeroCommande="CMD-OWN-DETAIL",
+        userId=uuid4(),
+        total=3500.0,
+        statut=CommandeStatut.PENDING,
+        createdAt=datetime.now(),
+        updatedAt=datetime.now(),
+        user=owner_user,
+        articles=[]
+    )
+
+    app.dependency_overrides[get_session] = lambda: db_mock
+    app.dependency_overrides[get_current_user] = lambda: owner_user
+    app.dependency_overrides[get_user_restaurant_id] = lambda: restaurant_id
+
+    with patch("app.services.commande_service.get_commande") as mock_get_cmd:
+        mock_get_cmd.return_value = commande
+
+        response = client.get(f"/commandes/{commande_id}")
+        app.dependency_overrides.clear()
+
+        assert response.status_code == 200, response.text
+        assert response.json()["numeroCommande"] == "CMD-OWN-DETAIL"

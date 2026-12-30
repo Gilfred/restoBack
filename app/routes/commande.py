@@ -12,6 +12,7 @@ from app.schemas.commande import (
 from app.services import commande_service
 from app.dependencies import (
     get_current_user,
+    is_manager_or_admin,
     require_manager_cashier,
     require_manager_or_admin,
     get_user_restaurant_id,
@@ -104,14 +105,8 @@ def get_commande(
     du restaurant et du rôle de l'utilisateur.
     """
 
-    # Vérifier si l'utilisateur est MANAGER_CASHIER ou ADMIN
-    is_manager_or_admin = any(
-        role.name
-        and role.name.upper() in ["MANAGER_CASHIER", "ADMIN"]
-        for role in current_user.roles
-    )
-
-    if is_manager_or_admin:
+    # Vérifier si l'utilisateur est MANAGER_CASHIER, ADMIN ou propriétaire du restaurant
+    if is_manager_or_admin(db, current_user):
         # Manager/Admin :
         # accès à toute commande de son restaurant
         db_commande = commande_service.get_commande(
